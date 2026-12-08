@@ -1,0 +1,117 @@
+import 'dart:async';
+import 'package:flutter/foundation.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+import '../network/api_client.dart';
+import '../config/app_config.dart';
+import '../network/api_exception.dart';
+
+enum AuthStatus { loading, signedOut, signedIn }
+
+/// Session + effective permissions. Permissions come from the server (`/auth/me`);
+/// the UI uses them only to hide things — the API enforces them again.
+class AuthProvider extends ChangeNotifier {
+  AuthProvider(this._api) {
+    if (AppConfig.demoMode) {
+      status = AuthStatus.signedOut;
+      return;
+    }
+    _sub = Supabase.instance.client.auth.onAuthStateChange.listen((s) {
+      if (s.event == AuthChangeEvent.signedOut) {
+        _reset();
+      } else if (s.session != null && status == AuthStatus.signedOut) {
+        loadProfile();
+      }
+    });
+    if (Supabase.instance.client.auth.currentSession != null) {
+      loadProfile();
+    } else {
+      status = AuthStatus.signedOut;
+    }
+  }
+
+  /// Test seam: build a provider with fixed permissions, no Supabase.
+  AuthProvider.fake({required this.superAdmin, Set<String> perms = const {}, this.employee})
+      : _api = ApiClient(),
+        // ignore: prefer_initializing_formals
+        _perms = perms,
+        status = AuthStatus.signedIn;
+
+  final ApiClient _api;
+  StreamSubscription<AuthState>? _sub;
+
+  AuthStatus status = AuthStatus.loading;
+  Map<String, dynamic>? employee;
+  bool superAdmin = false;
+  Set<String> _perms = {};
+  String? error;
+
+  String get name => employee?['full_name'] as String? ?? '';
+  String get email => employee?['email'] as String? ?? '';
+  String get roleName => (employee?['role'] as Map?)?['name'] as String? ?? '';
+  String? get employeeId => employee?['id'] as String?;
+
+  bool can(String module, String action) => superAdmin || _perms.contains('$module:$action');
+  bool canView(String module) => can(module, 'view');
+
+  Future<void> loadProfile() async {
+    try {
+      final me = await _api.get('/auth/me') as Map<String, dynamic>;
+      employee = me['employee'] as Map<String, dynamic>;
+      superAdmin = me['superAdmin'] == true;
+      _perms = {for (final p in (me['permissions'] as List)) p as String};
+      error = null;
+      status = AuthStatus.signedIn;
+    } on ApiException catch (e) {
+      error = e.message;
+      if (!AppConfig.demoMode) await Supabase.instance.client.auth.signOut();
+      status = AuthStatus.signedOut;
+    }
+    notifyListeners();
+  }
+
+  /// Returns an error message, or null on success.
+  Future<String?> signIn(String email, String password) async {
+    try {
+      if (AppConfig.demoMode) {
+        if (email.trim().isEmpty || password.isEmpty) return "Enter any email and password for the demo.";
+      } else {
+        await Supabase.instance.client.auth.signInWithPassword(email: email.trim(), password: password);
+      }
+      await loadProfile();
+      return status == AuthStatus.signedIn ? null : (error ?? 'Sign-in failed');
+    } on AuthException catch (e) {
+      return e.message;
+    } catch (_) {
+      return 'Sign-in failed. Please try again.';
+    }
+  }
+
+  Future<String?> sendPasswordReset(String email) async {
+    try {
+      if (AppConfig.demoMode) return 'Password reset is not available in demo mode.';
+      await Supabase.instance.client.auth.resetPasswordForEmail(email.trim());
+      return null;
+    } on AuthException catch (e) {
+      return e.message;
+    }
+  }
+
+  Future<void> signOut() async {
+    if (!AppConfig.demoMode) await Supabase.instance.client.auth.signOut();
+    _reset();
+  }
+
+  void _reset() {
+    employee = null;
+    superAdmin = false;
+    _perms = {};
+    status = AuthStatus.signedOut;
+    notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _sub?.cancel();
+    super.dispose();
+  }
+}
