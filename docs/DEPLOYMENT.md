@@ -4,7 +4,7 @@ Order matters: database → backend → frontend. Do it once on a staging copy f
 
 ## 1. Supabase (database, auth, storage)
 1. Create a project. Note the **Project URL**, the **anon key** (for the app) and the **service_role key** (for the backend only).
-2. SQL Editor → run, in order: `0001_core.sql`, `0002_rls.sql`, `0003_seed.sql`, `0004_phase3.sql`, `0005_phase4.sql`, `0006_phase5.sql`, `0007_phase6_8.sql`, `0008_cash_and_funding.sql`.
+2. SQL Editor → run, in order: `0001_core.sql`, `0002_rls.sql`, `0003_seed.sql`, `0004_phase3.sql`, `0005_phase4.sql`, `0006_phase5.sql`, `0007_phase6_8.sql`, `0008_cash_and_funding.sql`, `0009_service_role_grants.sql` (without this, new Supabase projects answer every API call with "permission denied for table ...").
 3. Authentication → Providers: enable Email. Turn **off** public sign-ups (users are created by the Super Admin).
 4. Create the first user in Authentication → Users, then run the "first Super Admin" snippet at the bottom of `0003_seed.sql` with that email.
 5. Storage buckets `employee-photos` and `client-files` are created by the seed and are **private**. Leave them private.
@@ -20,6 +20,7 @@ Order matters: database → backend → frontend. Do it once on a staging copy f
 | `DATA_ENCRYPTION_KEY` | 32+ random characters. **Back it up; losing it makes stored bank account numbers unreadable.** |
 | `CORS_ORIGINS` | your site, e.g. `https://dmms.youragency.com` (comma-separate several) |
 | `NODE_ENV` | `production` |
+| `NODE_VERSION` | `22` (the Supabase client needs Node 22+; on Node 20 every sign-in fails with "native WebSocket not found") |
 
 3. The service refuses to start if the encryption key is short or `CORS_ORIGINS` is empty in production.
 4. Check `https://<service>.onrender.com/health` returns `{"ok":true}`.

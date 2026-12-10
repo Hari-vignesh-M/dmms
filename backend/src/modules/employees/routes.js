@@ -11,7 +11,23 @@ const { encrypt, last4 } = require('../../lib/crypto');
 const r = express.Router();
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 3 * 1024 * 1024 } });
 
-const SELECT = '*, department:departments(id,name), designation:designations(id,name), role:roles(id,name), manager:employees!employees_reporting_manager_id_fkey(id,full_name)';
+const SELECT = '*, department:departments(id,name), designation:designations(id,name), role:roles(id,name)';
+
+/**
+ * Adds `manager: {id, full_name} | null` to one row or a list. Done with a second query instead of a
+ * PostgREST self-join embed, which fails with "Could not find a relationship between 'employees' and
+ * 'employees'" on hosted Supabase.
+ */
+async function attachManagers(rows) {
+  const list = (Array.isArray(rows) ? rows : [rows]).filter(Boolean);
+  const ids = [...new Set(list.map((e) => e.reporting_manager_id).filter(Boolean))];
+  const byId = {};
+  if (ids.length) {
+    for (const m of unwrap(await db().from('employees').select('id,full_name').in('id', ids))) byId[m.id] = m;
+  }
+  for (const e of list) e.manager = (e.reporting_manager_id && byId[e.reporting_manager_id]) || null;
+  return rows;
+}
 const phone = z.string().trim().max(20).optional().nullable();
 const uuid = z.string().uuid();
 
@@ -53,11 +69,11 @@ r.get('/', requirePerm('employees', 'view'), asyncHandler(async (req, res) => {
   const term = String(req.query.search || '').trim().replace(/[,()%]/g, ' ');
   if (term) q = q.or(`full_name.ilike.%${term}%,email.ilike.%${term}%,employee_code.ilike.%${term}%,phone.ilike.%${term}%`);
   const { data, error, count } = await q.order('full_name').range(from, to);
-  res.json({ items: unwrap({ data, error }), total: count ?? 0, page, pageSize });
+  res.json({ items: await attachManagers(unwrap({ data, error })), total: count ?? 0, page, pageSize });
 }));
 
 r.get('/:id', requirePerm('employees', 'view'), asyncHandler(async (req, res) => {
-  res.json(unwrap(await db().from('employees').select(SELECT).eq('id', req.params.id).maybeSingle(), 'Employee not found'));
+  res.json(await attachManagers(unwrap(await db().from('employees').select(SELECT).eq('id', req.params.id).maybeSingle(), 'Employee not found')));
 }));
 
 // Create employee: creates the Supabase auth user (invite email — we never handle a password) + profile.
@@ -75,7 +91,7 @@ r.post('/', requirePerm('employees', 'create'), validate(createSchema), asyncHan
     unwrap(await db().from('users').insert({ id: authId, email }));
     const emp = unwrap(await db().from('employees').insert({ ...rest, email, user_id: authId }).select(SELECT).single());
     await audit(req, { action: 'create', entity: 'employee', entityId: emp.id, after: emp });
-    res.status(201).json(emp);
+    res.status(201).json(await attachManagers(emp));
   } catch (e) {
     await db().auth.admin.deleteUser(authId); // roll back the orphan login
     throw e;
@@ -91,7 +107,7 @@ r.put('/:id', requirePerm('employees', 'edit'), validate(updateSchema), asyncHan
   if (req.body.reporting_manager_id === req.params.id) throw new HttpError(400, 'An employee cannot report to themselves');
   const row = unwrap(await db().from('employees').update(req.body).eq('id', req.params.id).select(SELECT).single());
   await audit(req, { action: 'update', entity: 'employee', entityId: row.id, before, after: row });
-  res.json(row);
+  res.json(await attachManagers(row));
 }));
 
 async function setActive(req, res, active) {
