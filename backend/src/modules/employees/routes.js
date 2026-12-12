@@ -44,7 +44,11 @@ const base = {
   emergency_contact_phone: phone,
   employment_status: z.enum(['active', 'on_leave', 'probation', 'resigned', 'terminated', 'inactive']).optional(),
 };
-const createSchema = z.object({ ...base, email: z.string().trim().toLowerCase().email() });
+// Optional temporary password: when given, the login is created directly (no email is sent) and the
+// employee must choose their own password at first sign-in. When omitted, an invite email is sent.
+const tempPassword = z.string().min(8, 'Password must be at least 8 characters').max(72);
+const createSchema = z.object({ ...base, email: z.string().trim().toLowerCase().email(), password: tempPassword.optional() });
+const resetPasswordSchema = z.object({ password: tempPassword }).strict();
 const updateSchema = z.object(base).partial().extend({ role_id: uuid.optional() }).strict();
 
 const sensitiveSchema = z.object({
@@ -76,17 +80,24 @@ r.get('/:id', requirePerm('employees', 'view'), asyncHandler(async (req, res) =>
   res.json(await attachManagers(unwrap(await db().from('employees').select(SELECT).eq('id', req.params.id).maybeSingle(), 'Employee not found')));
 }));
 
-// Create employee: creates the Supabase auth user (invite email — we never handle a password) + profile.
+function loginError(error) {
+  const msg = error.message || '';
+  if (/already|registered/i.test(msg)) return new HttpError(409, 'An account with this email already exists');
+  if (/password/i.test(msg)) return new HttpError(400, msg);
+  return new HttpError(502, `Could not create login: ${msg}`);
+}
+
+// Create employee + their Supabase login. With a temporary password the login is created directly
+// (no email); without one an invite email is sent.
 r.post('/', requirePerm('employees', 'create'), validate(createSchema), asyncHandler(async (req, res) => {
   await assertCanAssignRole(req, req.body.role_id);
-  const { email, ...rest } = req.body;
+  const { email, password, ...rest } = req.body;
 
-  const invite = await db().auth.admin.inviteUserByEmail(email);
-  if (invite.error) {
-    const dup = /already|registered/i.test(invite.error.message);
-    throw new HttpError(dup ? 409 : 502, dup ? 'An account with this email already exists' : `Could not create login: ${invite.error.message}`);
-  }
-  const authId = invite.data.user.id;
+  const made = password
+    ? await db().auth.admin.createUser({ email, password, email_confirm: true, user_metadata: { must_change_password: true } })
+    : await db().auth.admin.inviteUserByEmail(email);
+  if (made.error) throw loginError(made.error);
+  const authId = made.data.user.id;
   try {
     unwrap(await db().from('users').insert({ id: authId, email }));
     const emp = unwrap(await db().from('employees').insert({ ...rest, email, user_id: authId }).select(SELECT).single());
@@ -123,6 +134,18 @@ async function setActive(req, res, active) {
   await audit(req, { action: active ? 'reactivate' : 'deactivate', entity: 'employee', entityId: emp.id, before: { status: emp.employment_status }, after: { status } });
   res.json({ id: emp.id, employment_status: status });
 }
+// Admin sets a new temporary password (no email needed). The employee must change it at next sign-in.
+r.post('/:id/reset-password', requirePerm('employees', 'edit'), validate(resetPasswordSchema), asyncHandler(async (req, res) => {
+  const emp = unwrap(await db().from('employees').select('id,user_id,role:roles(is_super_admin)').eq('id', req.params.id).maybeSingle(), 'Employee not found');
+  if (!emp.user_id) throw new HttpError(409, 'This employee has no login');
+  // Otherwise anyone with employees:edit could take over the owner account.
+  if (emp.role?.is_super_admin && req.auth.perms !== '*') throw new HttpError(403, 'Only a Super Admin can reset a Super Admin password');
+  const upd = await db().auth.admin.updateUserById(emp.user_id, { password: req.body.password, user_metadata: { must_change_password: true } });
+  if (upd.error) throw loginError(upd.error);
+  await audit(req, { action: 'reset_password', entity: 'employee', entityId: emp.id }); // never log the password itself
+  res.json({ ok: true });
+}));
+
 r.post('/:id/deactivate', requirePerm('employees', 'edit'), asyncHandler((req, res) => setActive(req, res, false)));
 r.post('/:id/reactivate', requirePerm('employees', 'edit'), asyncHandler((req, res) => setActive(req, res, true)));
 

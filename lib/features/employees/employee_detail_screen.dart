@@ -7,6 +7,7 @@ import '../../core/utils/formatters.dart';
 import '../../core/widgets/basics.dart';
 import '../access/permission_matrix.dart';
 import 'employee_form.dart';
+import 'reset_password_dialog.dart';
 
 class EmployeeDetailScreen extends StatefulWidget {
   const EmployeeDetailScreen({super.key, required this.id});
@@ -83,6 +84,8 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
               actions: [
                 StatusBadge(e['employment_status'] as String),
                 if (auth.can('employees', 'edit')) OutlinedButton.icon(onPressed: () async { if (await showEmployeeForm(context, _api, row: e)) _load(); }, icon: const Icon(Icons.edit_outlined), label: const Text('Edit')),
+                if (auth.can('employees', 'edit') && e['id'] != auth.employeeId && e['user_id'] != null)
+                  OutlinedButton.icon(onPressed: () => showResetPasswordDialog(context, _api, e), icon: const Icon(Icons.key_outlined), label: const Text('Reset password')),
                 if (auth.can('employees', 'edit') && e['id'] != auth.employeeId)
                   OutlinedButton.icon(onPressed: _toggleActive, icon: Icon(e['employment_status'] == 'inactive' ? Icons.check_circle_outline : Icons.block), label: Text(e['employment_status'] == 'inactive' ? 'Reactivate' : 'Deactivate')),
               ],

@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import '../../core/network/api_client.dart';
 import '../../core/network/lookups.dart';
 import '../../core/utils/formatters.dart';
 import '../../core/widgets/basics.dart';
+import 'reset_password_dialog.dart';
 
 const employmentStatuses = ['active', 'probation', 'on_leave', 'resigned', 'terminated', 'inactive'];
 
@@ -27,6 +29,7 @@ Future<bool> showEmployeeForm(BuildContext context, ApiClient api, {Map<String, 
   final address = TextEditingController(text: row?['address'] as String? ?? '');
   final ecName = TextEditingController(text: row?['emergency_contact_name'] as String? ?? '');
   final ecPhone = TextEditingController(text: row?['emergency_contact_phone'] as String? ?? '');
+  final tempPassword = TextEditingController();
   String? roleId = row?['role_id'] as String?;
   String? deptId = row?['department_id'] as String?;
   String? desigId = row?['designation_id'] as String?;
@@ -60,8 +63,32 @@ Future<bool> showEmployeeForm(BuildContext context, ApiClient api, {Map<String, 
                       margin: const EdgeInsets.only(bottom: 14),
                       padding: const EdgeInsets.all(12),
                       decoration: BoxDecoration(color: Theme.of(dc).colorScheme.primaryContainer, borderRadius: BorderRadius.circular(10)),
-                      child: const Row(children: [Icon(Icons.mail_outline, size: 18), SizedBox(width: 10), Expanded(child: Text('An invitation email is sent so the employee can set their own password.'))]),
+                      child: Row(children: [
+                        Icon(tempPassword.text.isEmpty ? Icons.mail_outline : Icons.key_outlined, size: 18),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(tempPassword.text.isEmpty
+                              ? 'An invitation email is sent so the employee can set their own password. To skip the email, set a temporary password below.'
+                              : 'No email is sent. Give the employee this temporary password; they must choose their own when they first sign in.'),
+                        ),
+                      ]),
                     ),
+                  if (!editing) ...[
+                    TextFormField(
+                      controller: tempPassword,
+                      onChanged: (_) => setS(() {}),
+                      decoration: InputDecoration(
+                        labelText: 'Temporary password (optional)',
+                        helperText: 'At least $minTempPasswordLength characters. Leave empty to send an invitation email instead.',
+                        suffixIcon: Row(mainAxisSize: MainAxisSize.min, children: [
+                          IconButton(tooltip: 'Generate', icon: const Icon(Icons.autorenew), onPressed: () => setS(() => tempPassword.text = generateTempPassword())),
+                          IconButton(tooltip: 'Copy', icon: const Icon(Icons.copy_outlined), onPressed: tempPassword.text.isEmpty ? null : () => Clipboard.setData(ClipboardData(text: tempPassword.text))),
+                        ]),
+                      ),
+                      validator: (v) => tempPasswordError(v, optional: true),
+                    ),
+                    gap,
+                  ],
                   two(
                     TextFormField(controller: name, decoration: const InputDecoration(labelText: 'Full name *'), validator: (v) => (v == null || v.trim().length < 2) ? 'Required' : null),
                     TextFormField(controller: email, enabled: !editing, keyboardType: TextInputType.emailAddress, decoration: const InputDecoration(labelText: 'Email *'), validator: (v) => (v == null || !RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(v.trim())) ? 'Valid email required' : null),
@@ -148,6 +175,7 @@ Future<bool> showEmployeeForm(BuildContext context, ApiClient api, {Map<String, 
                         'emergency_contact_phone': nullIfEmpty(ecPhone.text),
                         'employment_status': status,
                         if (!editing) 'email': email.text.trim(),
+                        if (!editing && tempPassword.text.isNotEmpty) 'password': tempPassword.text,
                       };
                       setS(() {
                         busy = true;
@@ -163,14 +191,14 @@ Future<bool> showEmployeeForm(BuildContext context, ApiClient api, {Map<String, 
                         });
                       }
                     },
-              child: Text(busy ? 'Saving…' : (editing ? 'Save changes' : 'Create & invite')),
+              child: Text(busy ? 'Saving…' : (editing ? 'Save changes' : (tempPassword.text.isEmpty ? 'Create & invite' : 'Create employee'))),
             ),
           ],
         );
       });
     },
   );
-  for (final c in [name, email, phone, address, ecName, ecPhone]) {
+  for (final c in [name, email, phone, address, ecName, ecPhone, tempPassword]) {
     c.dispose();
   }
   return saved ?? false;

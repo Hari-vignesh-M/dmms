@@ -84,6 +84,8 @@ class AuthProvider extends ChangeNotifier {
       // (which stamps password_set in their profile) they could never sign in again.
       final user = Supabase.instance.client.auth.currentUser;
       if (user != null && user.invitedAt != null && user.userMetadata?['password_set'] != true) needsPassword = true;
+      // An admin created the login (or reset the password) with a temporary password: change it first.
+      if (user != null && user.userMetadata?['must_change_password'] == true) needsPassword = true;
       status = AuthStatus.signedIn;
     } on ApiException catch (e) {
       error = e.message;
@@ -123,7 +125,7 @@ class AuthProvider extends ChangeNotifier {
   /// Saves the password chosen on the "Set password" screen. Returns an error message, or null on success.
   Future<String?> setPassword(String password) async {
     try {
-      await Supabase.instance.client.auth.updateUser(UserAttributes(password: password, data: {'password_set': true}));
+      await Supabase.instance.client.auth.updateUser(UserAttributes(password: password, data: {'password_set': true, 'must_change_password': false}));
       needsPassword = false;
       notifyListeners();
       return null;

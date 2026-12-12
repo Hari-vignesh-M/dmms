@@ -710,6 +710,13 @@ List<DemoRoute> _employeeRoutes() => [
         _audit(active ? 'reactivate' : 'deactivate', 'employee', emp['id'] as String, before: {'status': prev}, after: {'status': status});
         return {'id': emp['id'], 'employment_status': status};
       }),
+      DemoRoute('POST', r'/employees/([^/]+)/reset-password', (r) {
+        final emp = _need('employees', r.g(1), 'Employee');
+        final pw = _s(r.json['password']) ?? '';
+        if (pw.length < 8) throw DemoError('password: Password must be at least 8 characters');
+        _audit('reset_password', 'employee', emp['id'] as String);
+        return {'ok': true};
+      }),
       DemoRoute('POST', r'/employees/([^/]+)/photo', (r) {
         _need('employees', r.g(1), 'Employee');
         final name = _s(r.json['file_name']) ?? 'photo.jpg';
