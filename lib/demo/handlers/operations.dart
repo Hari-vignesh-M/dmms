@@ -169,7 +169,17 @@ dynamic _attToday(DemoReq r) {
   return {'work_date': day, 'record': _attFor(D.e1, day), 'standard_minutes': _standard, 'utc_offset_minutes': _offset, 'overtime_rate_per_hour': _rate};
 }
 
+/// Same rules as the API: a punch must carry a valid position. Returns `{<prefix>_lat, _lng, _accuracy_m}`.
+Row _punchLocation(DemoReq r, String prefix) {
+  final b = r.json;
+  final lat = b['lat'], lng = b['lng'], acc = b['accuracy_m'];
+  if (lat is! num || lat < -90 || lat > 90) throw DemoError('lat: Latitude is required (-90 to 90)');
+  if (lng is! num || lng < -180 || lng > 180) throw DemoError('lng: Longitude is required (-180 to 180)');
+  return {'${prefix}_lat': lat, '${prefix}_lng': lng, '${prefix}_accuracy_m': acc is num ? acc : null};
+}
+
 dynamic _checkIn(DemoReq r) {
+  final where = _punchLocation(r, 'check_in');
   final day = _today();
   final now = DateTime.now().toUtc().toIso8601String();
   final existing = _attFor(D.e1, day);
@@ -184,11 +194,13 @@ dynamic _checkIn(DemoReq r) {
     row = _attBlank(D.e1, day, ci: now);
     _d.table('attendance').insert(0, row);
   }
+  row.addAll(where);
   _recompute(row);
   return _attOut(row);
 }
 
 dynamic _checkOut(DemoReq r) {
+  final where = _punchLocation(r, 'check_out');
   final open = _sortedBy(_d.table('attendance').where((a) => a['employee_id'] == D.e1 && a['check_in'] != null && a['check_out'] == null), 'check_in', desc: true);
   if (open.isEmpty) throw DemoError('You have not checked in', 409);
   final row = open.first;
@@ -197,6 +209,7 @@ dynamic _checkOut(DemoReq r) {
     throw DemoError('This check-in is more than 20 hours old. Ask a manager to correct it.', 409);
   }
   row['check_out'] = nowT.toIso8601String();
+  row.addAll(where);
   _recompute(row);
   return _attOut(row);
 }

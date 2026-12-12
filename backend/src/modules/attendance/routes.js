@@ -51,14 +51,28 @@ r.get('/today', requirePerm('attendance', 'view'), asyncHandler(async (req, res)
   res.json({ work_date: day, record: row, standard_minutes: cfg.standard_minutes, utc_offset_minutes: cfg.utc_offset_minutes, overtime_rate_per_hour: cfg.overtime_rate_per_hour });
 }));
 
-r.post('/check-in', requirePerm('attendance', 'view'), asyncHandler(async (req, res) => {
+// Position captured by the app when punching. Required: a punch without it is rejected.
+const locationSchema = z.object({
+  lat: z.number().min(-90).max(90),
+  lng: z.number().min(-180).max(180),
+  accuracy_m: z.number().min(0).max(100000).optional().nullable(),
+}).strict();
+
+/** Column values for one punch: `check_in_*` or `check_out_*`. */
+const locationColumns = (prefix, loc) => ({
+  [`${prefix}_lat`]: loc.lat,
+  [`${prefix}_lng`]: loc.lng,
+  [`${prefix}_accuracy_m`]: loc.accuracy_m ?? null,
+});
+
+r.post('/check-in', requirePerm('attendance', 'view'), validate(locationSchema), asyncHandler(async (req, res) => {
   const cfg = await getSettings('attendance');
   const now = new Date();
   const day = localDate(now, cfg.utc_offset_minutes);
   const existing = unwrap(await db().from('attendance').select('*').eq('employee_id', req.auth.employee.id).eq('work_date', day).maybeSingle());
   if (existing?.check_in) throw new HttpError(409, 'You have already checked in today');
   if (existing?.status === 'leave') throw new HttpError(409, 'You are on approved leave today');
-  const base = { employee_id: req.auth.employee.id, work_date: day, check_in: now.toISOString(), status: 'present' };
+  const base = { employee_id: req.auth.employee.id, work_date: day, check_in: now.toISOString(), status: 'present', ...locationColumns('check_in', req.body) };
   const row = existing
     ? unwrap(await db().from('attendance').update(base).eq('id', existing.id).select('*').single())
     : unwrap(await db().from('attendance').insert(base).select('*').single());
@@ -67,13 +81,13 @@ r.post('/check-in', requirePerm('attendance', 'view'), asyncHandler(async (req, 
   res.status(201).json(done);
 }));
 
-r.post('/check-out', requirePerm('attendance', 'view'), asyncHandler(async (req, res) => {
+r.post('/check-out', requirePerm('attendance', 'view'), validate(locationSchema), asyncHandler(async (req, res) => {
   const cfg = await getSettings('attendance');
   const now = new Date();
   const open = unwrap(await db().from('attendance').select('*').eq('employee_id', req.auth.employee.id).not('check_in', 'is', null).is('check_out', null).order('check_in', { ascending: false }).limit(1).maybeSingle());
   if (!open) throw new HttpError(409, 'You have not checked in');
   if (now - new Date(open.check_in) > 20 * 3600 * 1000) throw new HttpError(409, 'This check-in is more than 20 hours old. Ask a manager to correct it.');
-  const row = unwrap(await db().from('attendance').update({ check_out: now.toISOString() }).eq('id', open.id).select('*').single());
+  const row = unwrap(await db().from('attendance').update({ check_out: now.toISOString(), ...locationColumns('check_out', req.body) }).eq('id', open.id).select('*').single());
   const done = await recompute(row, req.auth.employee, cfg);
   await audit(req, { action: 'check_out', entity: 'attendance', entityId: done.id });
   res.json(done);

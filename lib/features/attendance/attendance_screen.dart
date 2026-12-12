@@ -1,10 +1,12 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import 'package:url_launcher/url_launcher.dart';
 import '../../core/auth/auth_provider.dart';
 import '../../core/network/api_client.dart';
 import '../../core/network/lookups.dart';
 import '../../core/utils/formatters.dart';
+import '../../core/utils/punch_location.dart';
 import '../../core/widgets/basics.dart';
 import '../../core/widgets/date_field.dart';
 import '../../core/widgets/month_bar.dart';
@@ -104,12 +106,14 @@ class _MyTabState extends State<_MyTab> with AutomaticKeepAliveClientMixin {
   Future<void> _punch(String what) async {
     setState(() => _busy = true);
     try {
-      await context.read<ApiClient>().post('/attendance/$what');
+      final api = context.read<ApiClient>();
+      final where = await currentPunchLocation(); // asks for permission the first time
+      await api.post('/attendance/$what', where.toJson());
       await widget.onChanged();
       _c.load();
       if (mounted) showMessage(context, what == 'check-in' ? 'Checked in. Have a good day!' : 'Checked out. See you tomorrow!');
     } catch (e) {
-      if (mounted) showMessage(context, errorText(e), error: true);
+      if (mounted) showMessage(context, e is LocationException ? e.message : errorText(e), error: true);
     }
     if (mounted) setState(() => _busy = false);
   }
@@ -153,17 +157,19 @@ class _MyTabState extends State<_MyTab> with AutomaticKeepAliveClientMixin {
             if (outAt != null && ((rec?['overtime_minutes'] as num?) ?? 0) > 0) stat('Overtime', '${minutesText(rec?['overtime_minutes'] as num)} · ${money(((rec?['overtime_minutes'] as num) / 60) * rate, decimals: true)}'),
             if (((rec?['late_minutes'] as num?) ?? 0) > 0) stat('Late by', minutesText(rec?['late_minutes'] as num)),
           ]),
+          if (rec?['check_in_lat'] != null) _PlaceLink(label: 'Checked in at', lat: rec!['check_in_lat'] as num, lng: rec['check_in_lng'] as num, accuracy: rec['check_in_accuracy_m'] as num?),
+          if (rec?['check_out_lat'] != null) _PlaceLink(label: 'Checked out at', lat: rec!['check_out_lat'] as num, lng: rec['check_out_lng'] as num, accuracy: rec['check_out_accuracy_m'] as num?),
           const SizedBox(height: 16),
           if (onLeave)
             Text('You are on approved leave today.', style: t.textTheme.bodyMedium)
           else if (inAt == null)
-            FilledButton.icon(onPressed: _busy ? null : () => _punch('check-in'), icon: const Icon(Icons.login), label: const Text('Check in'))
+            FilledButton.icon(onPressed: _busy ? null : () => _punch('check-in'), icon: const Icon(Icons.login), label: Text(_busy ? 'Getting your location…' : 'Check in'))
           else if (outAt == null)
-            FilledButton.icon(onPressed: _busy ? null : () => _punch('check-out'), icon: const Icon(Icons.logout), label: const Text('Check out'))
+            FilledButton.icon(onPressed: _busy ? null : () => _punch('check-out'), icon: const Icon(Icons.logout), label: Text(_busy ? 'Getting your location…' : 'Check out'))
           else
             Text('You are done for today.', style: t.textTheme.bodyMedium),
           const SizedBox(height: 8),
-          Text('Overtime is paid at ${money(rate)} per hour after ${minutesText(standard)} of work. Times are shown in the company time zone.', style: t.textTheme.bodySmall),
+          Text('Your location is recorded when you check in or out, so allow location access when asked. Overtime is paid at ${money(rate)} per hour after ${minutesText(standard)} of work. Times are shown in the company time zone.', style: t.textTheme.bodySmall),
         ]),
       ),
       const SizedBox(height: 24),
@@ -183,11 +189,59 @@ List<TableColumn> _dayColumns(int off, double rate, {bool withEmployee = false})
       TableColumn('Status', (r) => StatusBadge(r['status'] as String)),
       TableColumn('In', (r) => Text(clockText(r['check_in'], off))),
       TableColumn('Out', (r) => Text(clockText(r['check_out'], off))),
+      TableColumn('Location', (r) => _LocationCell(r)),
       TableColumn('Worked', (r) => Text(r['check_out'] == null ? '—' : minutesText(r['worked_minutes'] as num))),
       TableColumn('Late', (r) => Text((r['late_minutes'] as num) > 0 ? minutesText(r['late_minutes'] as num) : '—')),
       TableColumn('Left early', (r) => Text((r['early_leave_minutes'] as num) > 0 ? minutesText(r['early_leave_minutes'] as num) : '—')),
       TableColumn('Overtime', (r) => Text((r['overtime_minutes'] as num) > 0 ? '${minutesText(r['overtime_minutes'] as num)} · ${money(((r['overtime_minutes'] as num) / 60) * rate, decimals: true)}' : '—')),
     ];
+
+Future<void> _openMap(BuildContext context, num lat, num lng) async {
+  final ok = await launchUrl(mapsUri(lat, lng), mode: LaunchMode.externalApplication);
+  if (!ok && context.mounted) showMessage(context, 'Could not open the map. Position: ${coordinatesText(lat, lng)}', error: true);
+}
+
+/// "Checked in at 12.97160, 77.59460 (±18 m)  [Open map]" line on today's card.
+class _PlaceLink extends StatelessWidget {
+  const _PlaceLink({required this.label, required this.lat, required this.lng, this.accuracy});
+  final String label;
+  final num lat, lng;
+  final num? accuracy;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.only(top: 8),
+        child: Wrap(crossAxisAlignment: WrapCrossAlignment.center, spacing: 6, children: [
+          const Icon(Icons.place_outlined, size: 18),
+          Text('$label ${coordinatesText(lat, lng, accuracy)}', style: Theme.of(context).textTheme.bodyMedium),
+          TextButton(onPressed: () => _openMap(context, lat, lng), child: const Text('Open map')),
+        ]),
+      );
+}
+
+/// History column: a pin for where they checked in and one for where they checked out.
+class _LocationCell extends StatelessWidget {
+  const _LocationCell(this.row);
+  final Map<String, dynamic> row;
+
+  @override
+  Widget build(BuildContext context) {
+    Widget pin(String label, String prefix, IconData icon) {
+      final lat = row['${prefix}_lat'] as num?, lng = row['${prefix}_lng'] as num?;
+      if (lat == null || lng == null) return const SizedBox.shrink();
+      return IconButton(
+        tooltip: '$label: ${coordinatesText(lat, lng, row['${prefix}_accuracy_m'] as num?)}',
+        visualDensity: VisualDensity.compact,
+        icon: Icon(icon, size: 20),
+        onPressed: () => _openMap(context, lat, lng),
+      );
+    }
+
+    final hasAny = row['check_in_lat'] != null || row['check_out_lat'] != null;
+    if (!hasAny) return const Text('—');
+    return Row(mainAxisSize: MainAxisSize.min, children: [pin('Check-in', 'check_in', Icons.login), pin('Check-out', 'check_out', Icons.logout)]);
+  }
+}
 
 // ───────────────────────── Team ─────────────────────────
 class _TeamTab extends StatefulWidget {

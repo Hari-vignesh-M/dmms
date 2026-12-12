@@ -16,6 +16,8 @@
 	<string>6.0</string>
 	<key>CFBundleName</key>
 	<string>digital_ms</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>Your location is recorded when you check in or out of work.</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
