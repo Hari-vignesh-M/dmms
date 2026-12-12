@@ -14,8 +14,19 @@ Future<void> main() async {
     runApp(const _MissingConfigApp());
     return;
   }
-  // ignore: deprecated_member_use
-  if (!AppConfig.demoMode) await Supabase.initialize(url: AppConfig.supabaseUrl, anonKey: AppConfig.supabaseAnonKey);
+  // Invite and reset-password emails open the site with the sign-in token in the address. Supabase
+  // consumes it during initialize(), and the "password recovery" event it fires is gone before the
+  // app can listen, so remember what kind of link this was up front.
+  AuthProvider.emailLinkType = AuthProvider.linkTypeOf(Uri.base);
+  // Implicit flow: the email link works on any device/browser, not only the one that asked for the reset.
+  if (!AppConfig.demoMode) {
+    await Supabase.initialize(
+      url: AppConfig.supabaseUrl,
+      // ignore: deprecated_member_use
+      anonKey: AppConfig.supabaseAnonKey,
+      authOptions: const FlutterAuthClientOptions(authFlowType: AuthFlowType.implicit),
+    );
+  }
   runApp(const DmmsApp());
 }
 

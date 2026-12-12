@@ -15,6 +15,7 @@ import '../features/leave/leave_screen.dart';
 import '../features/settings/settings_screen.dart';
 import '../features/auth/login_screen.dart';
 import '../features/auth/profile_screen.dart';
+import '../features/auth/set_password_screen.dart';
 import '../features/clients/client_detail_screen.dart';
 import '../features/clients/clients_screen.dart';
 import '../features/dashboard/dashboard_screen.dart';
@@ -45,12 +46,15 @@ GoRouter buildRouter(AuthProvider auth) {
       final loc = state.uri.path;
       if (auth.status == AuthStatus.loading) return loc == '/splash' ? null : '/splash';
       if (auth.status == AuthStatus.signedOut) return loc == '/login' ? null : '/login';
-      if (loc == '/login' || loc == '/splash' || loc == '/') return '/dashboard';
+      // Invited / password-reset users must choose a password before they can use the app.
+      if (auth.needsPassword) return loc == '/set-password' ? null : '/set-password';
+      if (loc == '/set-password' || loc == '/login' || loc == '/splash' || loc == '/') return '/dashboard';
       return null;
     },
     routes: [
       GoRoute(path: '/splash', builder: (_, _) => const Scaffold(body: LoadingView())),
       GoRoute(path: '/login', builder: (_, _) => const LoginScreen()),
+      GoRoute(path: '/set-password', builder: (_, _) => const SetPasswordScreen()),
       ShellRoute(
         builder: (_, _, child) => AppShell(child: child),
         routes: [
